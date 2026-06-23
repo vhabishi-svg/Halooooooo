@@ -19,7 +19,6 @@ import { fileURLToPath } from "url";
 import { logger } from "./lib/logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-
 const CONFIG_FILE = path.join(__dirname, "bot_config.json");
 
 interface BotConfig {
@@ -30,8 +29,7 @@ interface BotConfig {
   button1Label: string;
   button2Label: string;
   button2Url: string;
-  separator1: string;
-  separator2: string;
+  separator: string;
 }
 
 function loadConfig(): BotConfig {
@@ -47,11 +45,10 @@ function loadConfig(): BotConfig {
     bannerPath: path.join(__dirname, "stock_banner.png"),
     headerText: "frost bots Stock",
     subText: "",
-    button1Label: "refresh",
-    button2Label: "buy",
+    button1Label: "🔄 refresh",
+    button2Label: "🛒 buy",
     button2Url: "",
-    separator1: "━━━━━━━━━━━━━━━━━━━━━━━━━",
-    separator2: "━━━━━━━━━━━━━━━━━━━━━━━━━",
+    separator: "────────────────────────────",
   };
 }
 
@@ -59,30 +56,28 @@ function saveConfig(cfg: BotConfig): void {
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), "utf-8");
 }
 
-function buildStockEmbed(cfg: BotConfig): { embed: EmbedBuilder; files: AttachmentBuilder[]; row: ActionRowBuilder<ButtonBuilder> } {
+interface StockMessage {
+  files: AttachmentBuilder[];
+  content: string;
+  embeds: EmbedBuilder[];
+  components: ActionRowBuilder<ButtonBuilder>[];
+}
+
+function buildStockMessage(cfg: BotConfig): StockMessage {
   const files: AttachmentBuilder[] = [];
-  let imageUrl: string | null = null;
+  let content = "";
 
   if (cfg.bannerPath && fs.existsSync(cfg.bannerPath)) {
     const attachment = new AttachmentBuilder(cfg.bannerPath, { name: "banner.png" });
     files.push(attachment);
-    imageUrl = "attachment://banner.png";
   }
 
-  const stockLine = `**${cfg.headerText}: \`${cfg.stock}\` !**`;
-  const description = [
-    cfg.separator1,
-    stockLine,
-    cfg.separator2,
-  ].join("\n");
+  const stockLine = `**${cfg.headerText} :: \`${cfg.stock}\` !**`;
+  const description = `${cfg.separator}\n${stockLine}\n${cfg.separator}`;
 
   const embed = new EmbedBuilder()
-    .setColor(0xFFD700)
+    .setColor(null)
     .setDescription(description);
-
-  if (imageUrl) {
-    embed.setImage(imageUrl);
-  }
 
   if (cfg.subText) {
     embed.setFooter({ text: cfg.subText });
@@ -91,12 +86,10 @@ function buildStockEmbed(cfg: BotConfig): { embed: EmbedBuilder; files: Attachme
   const refreshBtn = new ButtonBuilder()
     .setCustomId("refresh_stock")
     .setLabel(cfg.button1Label)
-    .setEmoji("🔄")
     .setStyle(ButtonStyle.Secondary);
 
   const buyBtn = new ButtonBuilder()
     .setLabel(cfg.button2Label)
-    .setEmoji("🛒")
     .setStyle(ButtonStyle.Secondary);
 
   if (cfg.button2Url && cfg.button2Url.startsWith("http")) {
@@ -107,7 +100,7 @@ function buildStockEmbed(cfg: BotConfig): { embed: EmbedBuilder; files: Attachme
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(refreshBtn, buyBtn);
 
-  return { embed, files, row };
+  return { files, content, embeds: [embed], components: [row] };
 }
 
 const commands = [
@@ -122,7 +115,7 @@ const commands = [
     .setName("setstock")
     .setDescription("تغيير صورة الستوك والنص الرئيسي")
     .addAttachmentOption((opt) =>
-      opt.setName("image").setDescription("صورة البانر").setRequired(false)
+      opt.setName("image").setDescription("صورة البانر (ترفع فوق الإيمبد)").setRequired(false)
     )
     .addStringOption((opt) =>
       opt.setName("text").setDescription("النص الرئيسي (مثال: frost bots Stock)").setRequired(false)
@@ -133,18 +126,15 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("setstyle")
-    .setDescription("تغيير أسماء الأزرار والخطوط الفاصلة")
+    .setDescription("تغيير أسماء الأزرار والخط الفاصل — تقدر تحط إيموجي في الاسم")
     .addStringOption((opt) =>
-      opt.setName("button1").setDescription("اسم زر الريفريش").setRequired(false)
+      opt.setName("button1").setDescription("اسم زر الريفريش (مثال: 🔄 تحديث)").setRequired(false)
     )
     .addStringOption((opt) =>
-      opt.setName("button2").setDescription("اسم زر الشراء").setRequired(false)
+      opt.setName("button2").setDescription("اسم زر الشراء (مثال: 🛒 اشتري)").setRequired(false)
     )
     .addStringOption((opt) =>
-      opt.setName("line1").setDescription("الخط الفاصل الأول").setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt.setName("line2").setDescription("الخط الفاصل الثاني").setRequired(false)
+      opt.setName("separator").setDescription("شكل الخط الفاصل (مثال: ─────────────)").setRequired(false)
     ),
 
   new SlashCommandBuilder()
@@ -168,11 +158,9 @@ export async function startBot(): Promise<void> {
     return;
   }
 
-  const client = new Client({
-    intents: [GatewayIntentBits.Guilds],
-  });
+  const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
-  client.once("ready", async (c) => {
+  client.once("clientReady", async (c) => {
     logger.info(`Bot logged in as ${c.user.tag}`);
     try {
       await registerCommands(token, c.user.id);
@@ -183,9 +171,13 @@ export async function startBot(): Promise<void> {
 
   client.on("interactionCreate", async (interaction: Interaction) => {
     if (interaction.isChatInputCommand()) {
-      await handleCommand(interaction);
+      await handleCommand(interaction).catch((err) =>
+        logger.error({ err }, "Command error")
+      );
     } else if (interaction.isButton()) {
-      await handleButton(interaction);
+      await handleButton(interaction).catch((err) =>
+        logger.error({ err }, "Button error")
+      );
     }
   });
 
@@ -200,8 +192,8 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     cfg.stock = amount;
     saveConfig(cfg);
 
-    const { embed, files, row } = buildStockEmbed(cfg);
-    await interaction.reply({ embeds: [embed], files, components: [row] });
+    const { files, embeds, components } = buildStockMessage(cfg);
+    await interaction.reply({ files, embeds, components });
     return;
   }
 
@@ -229,13 +221,11 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
   if (interaction.commandName === "setstyle") {
     const b1 = interaction.options.getString("button1");
     const b2 = interaction.options.getString("button2");
-    const l1 = interaction.options.getString("line1");
-    const l2 = interaction.options.getString("line2");
+    const sep = interaction.options.getString("separator");
 
     if (b1) cfg.button1Label = b1;
     if (b2) cfg.button2Label = b2;
-    if (l1) cfg.separator1 = l1;
-    if (l2) cfg.separator2 = l2;
+    if (sep) cfg.separator = sep;
 
     saveConfig(cfg);
     await interaction.reply({ content: "✅ تم تحديث الستايل!", ephemeral: true });
@@ -254,8 +244,8 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
 async function handleButton(interaction: ButtonInteraction): Promise<void> {
   if (interaction.customId === "refresh_stock") {
     const cfg = loadConfig();
-    const { embed, files, row } = buildStockEmbed(cfg);
-    await interaction.update({ embeds: [embed], files, components: [row] });
+    const { files, embeds, components } = buildStockMessage(cfg);
+    await interaction.update({ files, embeds, components });
     return;
   }
 
@@ -264,7 +254,10 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
     if (cfg.button2Url) {
       await interaction.reply({ content: `🛒 رابط الشراء: ${cfg.button2Url}`, ephemeral: true });
     } else {
-      await interaction.reply({ content: "لم يتم تحديد رابط الشراء بعد. استخدم `/setbuyroom`", ephemeral: true });
+      await interaction.reply({
+        content: "لم يتم تحديد رابط الشراء. استخدم `/setbuyroom`",
+        ephemeral: true,
+      });
     }
     return;
   }
