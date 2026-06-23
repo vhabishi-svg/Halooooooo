@@ -4,11 +4,17 @@ import {
   REST,
   Routes,
   SlashCommandBuilder,
-  EmbedBuilder,
   AttachmentBuilder,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  SeparatorSpacingSize,
+  MediaGalleryBuilder,
+  MediaGalleryItemBuilder,
+  MessageFlags,
   type Interaction,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
@@ -25,11 +31,9 @@ interface BotConfig {
   stock: number;
   bannerPath: string;
   headerText: string;
-  subText: string;
   button1Label: string;
   button2Label: string;
   button2Url: string;
-  separator: string;
 }
 
 function loadConfig(): BotConfig {
@@ -44,11 +48,9 @@ function loadConfig(): BotConfig {
     stock: 0,
     bannerPath: path.join(__dirname, "stock_banner.png"),
     headerText: "frost bots Stock",
-    subText: "",
     button1Label: "🔄 refresh",
     button2Label: "🛒 buy",
     button2Url: "",
-    separator: "────────────────────────────",
   };
 }
 
@@ -58,40 +60,48 @@ function saveConfig(cfg: BotConfig): void {
 
 interface StockMessage {
   files: AttachmentBuilder[];
-  content: string;
-  embeds: EmbedBuilder[];
-  components: ActionRowBuilder<ButtonBuilder>[];
+  components: ContainerBuilder[];
+  flags: number;
 }
 
 function buildStockMessage(cfg: BotConfig): StockMessage {
   const files: AttachmentBuilder[] = [];
-  const content = "";
 
-  const stockLine = `**${cfg.headerText} :: \`${cfg.stock}\` !**`;
-  const description = `${cfg.separator}\n${stockLine}\n${cfg.separator}`;
+  const container = new ContainerBuilder();
 
-  const embed = new EmbedBuilder()
-    .setColor(null)
-    .setDescription(description);
-
+  // Image at the TOP via MediaGallery
   if (cfg.bannerPath && fs.existsSync(cfg.bannerPath)) {
     const attachment = new AttachmentBuilder(cfg.bannerPath, { name: "banner.png" });
     files.push(attachment);
-    embed.setImage("attachment://banner.png");
+
+    const gallery = new MediaGalleryBuilder().addItems(
+      new MediaGalleryItemBuilder().setURL("attachment://banner.png")
+    );
+    container.addMediaGalleryComponents(gallery);
   }
 
-  if (cfg.subText) {
-    embed.setFooter({ text: cfg.subText });
-  }
+  // Thin separator
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
+  );
 
+  // Stock text
+  container.addTextDisplayComponents(
+    new TextDisplayBuilder().setContent(`**${cfg.headerText} :: \`${cfg.stock}\` !**`)
+  );
+
+  // Thin separator
+  container.addSeparatorComponents(
+    new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
+  );
+
+  // Buttons INSIDE the container
   const refreshBtn = new ButtonBuilder()
     .setCustomId("refresh_stock")
     .setLabel(cfg.button1Label)
     .setStyle(ButtonStyle.Secondary);
 
-  const buyBtn = new ButtonBuilder()
-    .setLabel(cfg.button2Label)
-    .setStyle(ButtonStyle.Secondary);
+  const buyBtn = new ButtonBuilder().setLabel(cfg.button2Label).setStyle(ButtonStyle.Secondary);
 
   if (cfg.button2Url && cfg.button2Url.startsWith("http")) {
     buyBtn.setURL(cfg.button2Url).setStyle(ButtonStyle.Link);
@@ -100,8 +110,13 @@ function buildStockMessage(cfg: BotConfig): StockMessage {
   }
 
   const row = new ActionRowBuilder<ButtonBuilder>().addComponents(refreshBtn, buyBtn);
+  container.addActionRowComponents(row);
 
-  return { files, content, embeds: [embed], components: [row] };
+  return {
+    files,
+    components: [container],
+    flags: MessageFlags.IsComponentsV2,
+  };
 }
 
 const commands = [
@@ -116,26 +131,20 @@ const commands = [
     .setName("setstock")
     .setDescription("تغيير صورة الستوك والنص الرئيسي")
     .addAttachmentOption((opt) =>
-      opt.setName("image").setDescription("صورة البانر (ترفع فوق الإيمبد)").setRequired(false)
+      opt.setName("image").setDescription("صورة البانر").setRequired(false)
     )
     .addStringOption((opt) =>
       opt.setName("text").setDescription("النص الرئيسي (مثال: frost bots Stock)").setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt.setName("subtext").setDescription("نص إضافي يظهر في الأسفل").setRequired(false)
     ),
 
   new SlashCommandBuilder()
     .setName("setstyle")
-    .setDescription("تغيير أسماء الأزرار والخط الفاصل — تقدر تحط إيموجي في الاسم")
+    .setDescription("تغيير أسماء الأزرار — تقدر تحط إيموجي في الاسم")
     .addStringOption((opt) =>
       opt.setName("button1").setDescription("اسم زر الريفريش (مثال: 🔄 تحديث)").setRequired(false)
     )
     .addStringOption((opt) =>
       opt.setName("button2").setDescription("اسم زر الشراء (مثال: 🛒 اشتري)").setRequired(false)
-    )
-    .addStringOption((opt) =>
-      opt.setName("separator").setDescription("شكل الخط الفاصل (مثال: ─────────────)").setRequired(false)
     ),
 
   new SlashCommandBuilder()
@@ -172,13 +181,9 @@ export async function startBot(): Promise<void> {
 
   client.on("interactionCreate", async (interaction: Interaction) => {
     if (interaction.isChatInputCommand()) {
-      await handleCommand(interaction).catch((err) =>
-        logger.error({ err }, "Command error")
-      );
+      await handleCommand(interaction).catch((err) => logger.error({ err }, "Command error"));
     } else if (interaction.isButton()) {
-      await handleButton(interaction).catch((err) =>
-        logger.error({ err }, "Button error")
-      );
+      await handleButton(interaction).catch((err) => logger.error({ err }, "Button error"));
     }
   });
 
@@ -193,15 +198,14 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     cfg.stock = amount;
     saveConfig(cfg);
 
-    const { files, embeds, components } = buildStockMessage(cfg);
-    await interaction.reply({ files, embeds, components });
+    const { files, components, flags } = buildStockMessage(cfg);
+    await interaction.reply({ files, components, flags } as Parameters<typeof interaction.reply>[0]);
     return;
   }
 
   if (interaction.commandName === "setstock") {
     const image = interaction.options.getAttachment("image");
     const text = interaction.options.getString("text");
-    const subText = interaction.options.getString("subtext");
 
     if (image) {
       const imgPath = path.join(__dirname, "stock_banner.png");
@@ -212,24 +216,21 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     }
 
     if (text) cfg.headerText = text;
-    if (subText !== null) cfg.subText = subText ?? "";
 
     saveConfig(cfg);
-    await interaction.reply({ content: "✅ تم تحديث إعدادات الستوك!", ephemeral: true });
+    await interaction.reply({ content: "✅ تم تحديث إعدادات الستوك!", flags: MessageFlags.Ephemeral });
     return;
   }
 
   if (interaction.commandName === "setstyle") {
     const b1 = interaction.options.getString("button1");
     const b2 = interaction.options.getString("button2");
-    const sep = interaction.options.getString("separator");
 
     if (b1) cfg.button1Label = b1;
     if (b2) cfg.button2Label = b2;
-    if (sep) cfg.separator = sep;
 
     saveConfig(cfg);
-    await interaction.reply({ content: "✅ تم تحديث الستايل!", ephemeral: true });
+    await interaction.reply({ content: "✅ تم تحديث الستايل!", flags: MessageFlags.Ephemeral });
     return;
   }
 
@@ -237,7 +238,7 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     const url = interaction.options.getString("url", true);
     cfg.button2Url = url;
     saveConfig(cfg);
-    await interaction.reply({ content: "✅ تم تحديث رابط غرفة الشراء!", ephemeral: true });
+    await interaction.reply({ content: "✅ تم تحديث رابط غرفة الشراء!", flags: MessageFlags.Ephemeral });
     return;
   }
 }
@@ -245,19 +246,19 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
 async function handleButton(interaction: ButtonInteraction): Promise<void> {
   if (interaction.customId === "refresh_stock") {
     const cfg = loadConfig();
-    const { files, embeds, components } = buildStockMessage(cfg);
-    await interaction.update({ files, embeds, components });
+    const { files, components, flags } = buildStockMessage(cfg);
+    await interaction.update({ files, components, flags } as Parameters<typeof interaction.update>[0]);
     return;
   }
 
   if (interaction.customId === "buy_btn") {
     const cfg = loadConfig();
     if (cfg.button2Url) {
-      await interaction.reply({ content: `🛒 رابط الشراء: ${cfg.button2Url}`, ephemeral: true });
+      await interaction.reply({ content: `🛒 رابط الشراء: ${cfg.button2Url}`, flags: MessageFlags.Ephemeral });
     } else {
       await interaction.reply({
         content: "لم يتم تحديد رابط الشراء. استخدم `/setbuyroom`",
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
       });
     }
     return;
