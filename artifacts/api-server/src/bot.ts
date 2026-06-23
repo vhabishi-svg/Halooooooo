@@ -65,12 +65,7 @@ interface StockMessage {
 
 function buildStockMessage(cfg: BotConfig): StockMessage {
   const files: AttachmentBuilder[] = [];
-  let content = "";
-
-  if (cfg.bannerPath && fs.existsSync(cfg.bannerPath)) {
-    const attachment = new AttachmentBuilder(cfg.bannerPath, { name: "banner.png" });
-    files.push(attachment);
-  }
+  const content = "";
 
   const stockLine = `**${cfg.headerText} :: \`${cfg.stock}\` !**`;
   const description = `${cfg.separator}\n${stockLine}\n${cfg.separator}`;
@@ -78,6 +73,12 @@ function buildStockMessage(cfg: BotConfig): StockMessage {
   const embed = new EmbedBuilder()
     .setColor(null)
     .setDescription(description);
+
+  if (cfg.bannerPath && fs.existsSync(cfg.bannerPath)) {
+    const attachment = new AttachmentBuilder(cfg.bannerPath, { name: "banner.png" });
+    files.push(attachment);
+    embed.setImage("attachment://banner.png");
+  }
 
   if (cfg.subText) {
     embed.setFooter({ text: cfg.subText });
