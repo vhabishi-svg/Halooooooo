@@ -18,6 +18,7 @@ import {
   type Interaction,
   type ButtonInteraction,
   type ChatInputCommandInteraction,
+  type TextChannel,
 } from "discord.js";
 import fs from "fs";
 import path from "path";
@@ -58,6 +59,29 @@ function saveConfig(cfg: BotConfig): void {
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2), "utf-8");
 }
 
+// Parses a label that may start with a custom emoji like <:name:id> or <a:name:id>
+// Returns the emoji object and the remaining text separately so both can be set on the button.
+function parseEmoji(
+  raw: string
+): { label: string; emoji?: { id: string; name: string; animated: boolean } } {
+  const match = raw.match(/^<(a?):([^:]+):(\d+)>\s*(.*)/s);
+  if (match) {
+    return {
+      emoji: { animated: match[1] === "a", name: match[2]!, id: match[3]! },
+      // Discord requires at least one visible character in label when emoji is set
+      label: match[4]!.trim() || "\u200b",
+    };
+  }
+  return { label: raw };
+}
+
+function applyLabel(btn: ButtonBuilder, raw: string): ButtonBuilder {
+  const { label, emoji } = parseEmoji(raw);
+  btn.setLabel(label);
+  if (emoji) btn.setEmoji(emoji);
+  return btn;
+}
+
 interface StockMessage {
   files: AttachmentBuilder[];
   components: ContainerBuilder[];
@@ -66,57 +90,49 @@ interface StockMessage {
 
 function buildStockMessage(cfg: BotConfig): StockMessage {
   const files: AttachmentBuilder[] = [];
-
   const container = new ContainerBuilder();
 
   // Image at the TOP via MediaGallery
   if (cfg.bannerPath && fs.existsSync(cfg.bannerPath)) {
-    const attachment = new AttachmentBuilder(cfg.bannerPath, { name: "banner.png" });
-    files.push(attachment);
-
-    const gallery = new MediaGalleryBuilder().addItems(
-      new MediaGalleryItemBuilder().setURL("attachment://banner.png")
+    files.push(new AttachmentBuilder(cfg.bannerPath, { name: "banner.png" }));
+    container.addMediaGalleryComponents(
+      new MediaGalleryBuilder().addItems(
+        new MediaGalleryItemBuilder().setURL("attachment://banner.png")
+      )
     );
-    container.addMediaGalleryComponents(gallery);
   }
 
-  // Thin separator
   container.addSeparatorComponents(
     new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
   );
 
-  // Stock text
   container.addTextDisplayComponents(
     new TextDisplayBuilder().setContent(`**${cfg.headerText} :: \`${cfg.stock}\` !**`)
   );
 
-  // Thin separator
   container.addSeparatorComponents(
     new SeparatorBuilder().setSpacing(SeparatorSpacingSize.Small).setDivider(true)
   );
 
   // Buttons INSIDE the container
-  const refreshBtn = new ButtonBuilder()
-    .setCustomId("refresh_stock")
-    .setLabel(cfg.button1Label)
-    .setStyle(ButtonStyle.Secondary);
+  const refreshBtn = applyLabel(
+    new ButtonBuilder().setCustomId("refresh_stock").setStyle(ButtonStyle.Secondary),
+    cfg.button1Label
+  );
 
-  const buyBtn = new ButtonBuilder().setLabel(cfg.button2Label).setStyle(ButtonStyle.Secondary);
-
+  const buyBtnBase = new ButtonBuilder().setStyle(ButtonStyle.Secondary);
   if (cfg.button2Url && cfg.button2Url.startsWith("http")) {
-    buyBtn.setURL(cfg.button2Url).setStyle(ButtonStyle.Link);
+    buyBtnBase.setURL(cfg.button2Url).setStyle(ButtonStyle.Link);
   } else {
-    buyBtn.setCustomId("buy_btn").setStyle(ButtonStyle.Secondary);
+    buyBtnBase.setCustomId("buy_btn");
   }
+  const buyBtn = applyLabel(buyBtnBase, cfg.button2Label);
 
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(refreshBtn, buyBtn);
-  container.addActionRowComponents(row);
+  container.addActionRowComponents(
+    new ActionRowBuilder<ButtonBuilder>().addComponents(refreshBtn, buyBtn)
+  );
 
-  return {
-    files,
-    components: [container],
-    flags: MessageFlags.IsComponentsV2,
-  };
+  return { files, components: [container], flags: MessageFlags.IsComponentsV2 };
 }
 
 const commands = [
@@ -139,12 +155,18 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("setstyle")
-    .setDescription("تغيير أسماء الأزرار — تقدر تحط إيموجي في الاسم")
+    .setDescription("تغيير أسماء الأزرار — تقدر تحط إيموجي سيرفر <:name:id>")
     .addStringOption((opt) =>
-      opt.setName("button1").setDescription("اسم زر الريفريش (مثال: 🔄 تحديث)").setRequired(false)
+      opt
+        .setName("button1")
+        .setDescription("اسم زر الريفريش — مثال: <:myemoji:123456789> refresh")
+        .setRequired(false)
     )
     .addStringOption((opt) =>
-      opt.setName("button2").setDescription("اسم زر الشراء (مثال: 🛒 اشتري)").setRequired(false)
+      opt
+        .setName("button2")
+        .setDescription("اسم زر الشراء — مثال: <:cart:123456789> buy")
+        .setRequired(false)
     ),
 
   new SlashCommandBuilder()
@@ -198,8 +220,16 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     cfg.stock = amount;
     saveConfig(cfg);
 
-    const { files, components, flags } = buildStockMessage(cfg);
-    await interaction.reply({ files, components, flags } as Parameters<typeof interaction.reply>[0]);
+    // Defer ephemeral so NO "used /dragon" banner appears, then delete the defer
+    // and send the stock card as a fresh bot message in the channel.
+    await interaction.deferReply({ ephemeral: true });
+    await interaction.deleteReply();
+
+    const channel = interaction.channel as TextChannel | null;
+    if (channel) {
+      const { files, components, flags } = buildStockMessage(cfg);
+      await channel.send({ files, components, flags } as Parameters<typeof channel.send>[0]);
+    }
     return;
   }
 
@@ -226,8 +256,8 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
     const b1 = interaction.options.getString("button1");
     const b2 = interaction.options.getString("button2");
 
-    if (b1) cfg.button1Label = b1;
-    if (b2) cfg.button2Label = b2;
+    if (b1 !== null) cfg.button1Label = b1;
+    if (b2 !== null) cfg.button2Label = b2;
 
     saveConfig(cfg);
     await interaction.reply({ content: "✅ تم تحديث الستايل!", flags: MessageFlags.Ephemeral });
@@ -246,8 +276,15 @@ async function handleCommand(interaction: ChatInputCommandInteraction): Promise<
 async function handleButton(interaction: ButtonInteraction): Promise<void> {
   if (interaction.customId === "refresh_stock") {
     const cfg = loadConfig();
-    const { files, components, flags } = buildStockMessage(cfg);
-    await interaction.update({ files, components, flags } as Parameters<typeof interaction.update>[0]);
+    // Acknowledge the button silently, delete old message, send fresh one
+    await interaction.deferUpdate();
+    await interaction.deleteReply();
+
+    const channel = interaction.channel as TextChannel | null;
+    if (channel) {
+      const { files, components, flags } = buildStockMessage(cfg);
+      await channel.send({ files, components, flags } as Parameters<typeof channel.send>[0]);
+    }
     return;
   }
 
